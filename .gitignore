@@ -1,0 +1,35 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Native build artifacts (the built library is produced locally by scripts/setup.sh)
+backend/native/build/
+backend/native/build-*/
+backend/app/native_lib/*.so
+backend/app/native_lib/*.dylib
+backend/app/native_lib/*.dll
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+
+# Downloaded / generated application data
+models/
+outputs/
+history/
+voices/
+logs/
+config/
+.tmp/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+*.swp
+.idea/
+.vscode/

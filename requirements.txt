@@ -1,0 +1,3 @@
+-r requirements-core.txt
+# Install the onnxruntime wheel appropriate for your platform:
+#   pip install -r requirements-inference.txt

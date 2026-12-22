@@ -1,0 +1,5 @@
+# Inference runtime for non-native (Python) backends.
+# On Linux aarch64/musl (Alpine) no PyPI wheel exists for onnxruntime:
+# install the system package instead (apk add py3-onnxruntime onnxruntime-dev).
+onnxruntime==1.30.0
+sentencepiece==0.2.1

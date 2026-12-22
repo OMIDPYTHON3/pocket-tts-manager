@@ -1,0 +1,4 @@
+-r requirements-core.txt
+-r requirements-inference.txt
+# Development / tests
+pytest==9.2.0
