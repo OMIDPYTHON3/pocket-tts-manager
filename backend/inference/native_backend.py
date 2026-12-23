@@ -82,6 +82,14 @@ class NativeStream:
         if ctx is not None:
             self._lib.ptt_stream_end(ctx)
 
+    def __del__(self) -> None:
+        # Safety net: never leak a stream context (and its background thread)
+        # if the handle is dropped without an explicit close().
+        try:
+            self.close()
+        except Exception:
+            pass
+
 
 class NativeEngine(TTSEngine):
     name = "native-cpp"
@@ -156,6 +164,16 @@ class NativeEngine(TTSEngine):
                 self._lib.ptt_destroy(ctypes.c_void_p(handle))
                 log.info("Native model unloaded")
 
+    def __del__(self) -> None:
+        # Safety net: if a loaded engine is ever dropped without an explicit
+        # unload() (for example the EngineManager failure path), still release
+        # the native model instance so X instances can never accumulate across
+        # load/reload/unload cycles. unload() is idempotent and exception-safe.
+        try:
+            self.unload()
+        except Exception:
+            pass
+
     def update_params(
         self,
         *,
@@ -203,6 +221,11 @@ class NativeEngine(TTSEngine):
             runtime = raw.decode("utf-8", errors="replace") if raw else ""
         except Exception:
             runtime = "ONNX Runtime (C++)"
+        instances = 0
+        try:
+            instances = int(self._lib.ptt_live_instances())
+        except Exception:
+            instances = 0
         return {
             "backend": self.name,
             "label": "Native C++ runtime (PocketTTS.cpp + ONNX Runtime)",
@@ -210,12 +233,27 @@ class NativeEngine(TTSEngine):
             "library": self._lib_path.name if self._lib_path else "",
             "streaming": "genuine incremental PCM chunks from ONNX Runtime sessions",
             "providers": ["CPUExecutionProvider"],
+            "instances": instances,
         }
 
 
 # ---------------------------------------------------------------------------
 # Library loading helpers
 # ---------------------------------------------------------------------------
+
+def native_live_instances() -> int:
+    """Process-wide number of live native PocketTTS instances.
+
+    Returns 0 when the native library is unavailable so callers never have to
+    special-case it. Use this after every load/unload/reload to assert that the
+    lifecycle keeps at most one model instance alive.
+    """
+    try:
+        lib = _load_library(_find_library())
+        return int(lib.ptt_live_instances())
+    except Exception:
+        return 0
+
 
 def _find_library() -> Path | None:
     from ..core.platform_info import find_native_lib
@@ -253,6 +291,8 @@ def _configure(lib: ctypes.CDLL) -> None:
     lib.ptt_create.restype = c_void_p
     lib.ptt_destroy.argtypes = [c_void_p]
     lib.ptt_destroy.restype = None
+    lib.ptt_live_instances.argtypes = []
+    lib.ptt_live_instances.restype = c_int
     lib.ptt_last_error.argtypes = []
     lib.ptt_last_error.restype = c_char_p
     lib.ptt_runtime_info.argtypes = []

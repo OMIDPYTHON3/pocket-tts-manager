@@ -281,6 +281,13 @@ class EngineManager:
             self._engine = None
             self._error = str(exc) or "Could not load the model"
             self._backend_name = None
+            # Release any partially-initialized native instance the failed load
+            # may have created, so a failed load can never accumulate a live
+            # model instance that the next load/reload would stack on top of.
+            try:
+                engine.unload()
+            except Exception as unload_exc:  # pragma: no cover
+                log.warning("Error while cleaning up a failed load: %s", unload_exc)
             log.error("Model load failed: %s", exc)
             return
         self._engine = engine
@@ -500,6 +507,14 @@ class EngineManager:
             backend_label = "Python (onnxruntime)"
         else:
             backend_label = "Not initialised"
+        live_instances = None
+        if backend == "native":
+            try:
+                from .native_backend import native_live_instances
+
+                live_instances = native_live_instances()
+            except Exception:  # pragma: no cover
+                live_instances = None
         load_info = self._load_info
         process_rss = psutil.Process().memory_info().rss
         model_memory = None
@@ -542,6 +557,7 @@ class EngineManager:
             "load_seconds": load_info["load_seconds"] if load_info else None,
             "load_info": load_info,
             "model_memory": model_memory,
+            "live_instances": live_instances,
             "rss_after_unload_bytes": self._rss_after_unload,
             "parameters": {
                 "temperature": settings.audio.temperature,

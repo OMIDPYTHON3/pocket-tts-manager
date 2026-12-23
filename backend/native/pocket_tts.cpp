@@ -1405,6 +1405,22 @@ public:
 // TTS Engine
 // ════════════════════════════════════════════════════════════════════════════
 
+// Process-wide count of PocketTTS objects that exist right now. The backend
+// calls ptt_live_instances() after every load/unload/reload to prove the
+// lifecycle invariant: at most one model instance may be alive at a time.
+// The RAII guard is the first member / destroyed last, so the counter stays
+// balanced even if the constructor throws partway through an init.
+static std::atomic<int> g_live_instances{0};
+
+int live_instance_count() {
+    return g_live_instances.load(std::memory_order_relaxed);
+}
+
+struct InstanceGuard {
+    InstanceGuard() { g_live_instances.fetch_add(1, std::memory_order_relaxed); }
+    ~InstanceGuard() { g_live_instances.fetch_sub(1, std::memory_order_relaxed); }
+};
+
 class PocketTTS {
 public:
     static constexpr int SR = 24000;
@@ -1661,6 +1677,7 @@ public:
     void reset_profiling() { g_prof.reset(); }
 
 private:
+    InstanceGuard alive_;  // must be first: constructed first, destroyed last
     Config cfg_;
     std::unique_ptr<OrtSession> enc_, txt_, main_, flow_, dec_;
     std::unique_ptr<Tokenizer> tok_;
@@ -2741,6 +2758,12 @@ void ptt_update_params(void* handle, float temperature, int lsd_steps,
 
 void ptt_destroy(void* handle) {
     delete static_cast<pocket_tts::PocketTTS*>(handle);
+}
+
+// Number of PocketTTS instances currently alive in this process (0 or 1 in a
+// healthy lifecycle). Exposed so the backend can assert "at most one instance".
+int ptt_live_instances(void) {
+    return pocket_tts::live_instance_count();
 }
 
 // ── Streaming API ───────────────────────────────────────────────────────────
