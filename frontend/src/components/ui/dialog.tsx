@@ -29,25 +29,29 @@ export const DialogContent = React.forwardRef<
 >(({ className, children, hideClose = false, ...props }, ref) => (
   <DialogPortal>
     <DialogOverlay />
-    <DialogPrimitive.Content
-      ref={ref}
-      className={cn(
-        "fixed left-1/2 top-1/2 z-50 grid w-[calc(100vw-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 gap-4 rounded-2xl border border-white/[0.1] bg-[#0d0f16]/95 p-6 shadow-[0_30px_90px_-20px_rgba(0,0,0,0.9)] backdrop-blur-2xl duration-200 data-[state=open]:animate-scale-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95",
-        "max-h-[calc(100vh-2rem)] overflow-y-auto",
-        className,
-      )}
-      {...props}
-    >
-      {children}
-      {!hideClose ? (
-        <DialogPrimitive.Close
-          className="absolute right-4 top-4 rounded-md p-1 text-muted-foreground opacity-70 transition-all hover:bg-white/[0.07] hover:text-foreground hover:opacity-100 focus:outline-none focus:ring-2 focus:ring-ring/70"
-          aria-label="Close dialog"
-        >
-          <X className="size-4" />
-        </DialogPrimitive.Close>
-      ) : null}
-    </DialogPrimitive.Content>
+    {/* Centering wrapper: flex keeps the dialog perfectly centered without any
+        transform, so the scale-in/out keyframes (which animate `transform`)
+        can never override a translate and shift the dialog off-center. */}
+    <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center p-4">
+      <DialogPrimitive.Content
+        ref={ref}
+        className={cn(
+          "pointer-events-auto relative z-50 grid max-h-[calc(100vh-2rem)] w-full max-w-lg gap-4 overflow-y-auto rounded-2xl border border-white/[0.1] bg-[#0d0f16]/95 p-6 shadow-[0_30px_90px_-20px_rgba(0,0,0,0.9)] backdrop-blur-2xl duration-200 data-[state=open]:animate-scale-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95",
+          className,
+        )}
+        {...props}
+      >
+        {children}
+        {!hideClose ? (
+          <DialogPrimitive.Close
+            className="absolute right-4 top-4 rounded-md p-1 text-muted-foreground opacity-70 transition-all hover:bg-white/[0.07] hover:text-foreground hover:opacity-100 focus:outline-none focus:ring-2 focus:ring-ring/70"
+            aria-label="Close dialog"
+          >
+            <X className="size-4" />
+          </DialogPrimitive.Close>
+        ) : null}
+      </DialogPrimitive.Content>
+    </div>
   </DialogPortal>
 ));
 DialogContent.displayName = "DialogContent";
