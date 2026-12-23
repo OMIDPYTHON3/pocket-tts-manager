@@ -180,6 +180,14 @@ def test_failed_load_releases_partial_instance(client, monkeypatch):
     assert "simulated" in (status["error"] or "")
     assert status["live_instances"] == 0, "failed load must release its partial instance"
     assert native_live_instances() == 0
+    # No stale "loaded" metrics/backend may remain attached to the error state.
+    assert status["loaded"] is False
+    assert status["load_info"] is None
+    assert status["load_seconds"] is None
+    assert status["model_memory"] is None
+    assert status["loaded_at"] is None
+    assert status["threads"]["active"] is None
+    assert status["backends"]["active"] is None
 
     # Restore the real implementation: the very next load must work and hold
     # exactly one instance (proves no stale handle or stuck error state).
@@ -187,6 +195,105 @@ def test_failed_load_releases_partial_instance(client, monkeypatch):
     loaded = _load(client)
     _assert_loaded(loaded)
     assert native_live_instances() == 1
+    _unload(client)
+    assert native_live_instances() == 0
+
+
+def test_unload_clears_runtime_status_metadata(client):
+    """status() must stop reporting load-time metrics once the engine is gone."""
+    loaded = _load(client)
+    _assert_loaded(loaded)
+    assert loaded["load_info"] is not None
+    assert loaded["load_seconds"] is not None
+    assert loaded["model_memory"] is not None
+    assert loaded["loaded_at"] is not None
+    assert loaded["backends"]["active"] == "native"
+    assert loaded["threads"]["active"] == loaded["threads"]["configured"]
+
+    unloaded = _unload(client)
+    _assert_unloaded(unloaded)
+    assert unloaded["loaded"] is False
+    assert unloaded["load_info"] is None
+    assert unloaded["load_seconds"] is None
+    assert unloaded["model_memory"] is None
+    assert unloaded["loaded_at"] is None
+    assert unloaded["threads"]["active"] is None
+    assert unloaded["backends"]["active"] is None
+    assert unloaded["rss_after_unload_bytes"] is not None
+
+    # A second unload stays idempotent and keeps the metadata cleared.
+    repeat = _unload(client)
+    _assert_unloaded(repeat)
+    assert repeat["load_info"] is None
+    assert repeat["model_memory"] is None
+    assert repeat["backends"]["active"] is None
+
+    loaded_again = _load(client)
+    _assert_loaded(loaded_again)
+    assert loaded_again["backends"]["active"] == "native"
+    _unload(client)
+
+
+def test_failed_reload_clears_status_and_next_load_works(client, monkeypatch):
+    """A failed reload must release the old model and reset loaded metadata."""
+    from backend.inference.manager import ENGINE
+    from backend.inference.native_backend import NativeEngine
+
+    _load(client)
+    _assert_loaded(client.get("/api/engine/status").json())
+
+    real_load = NativeEngine.load
+
+    def failing_reload(self, config):
+        raise RuntimeError("simulated reload failure")
+
+    monkeypatch.setattr(NativeEngine, "load", failing_reload)
+    status = _reload(client)
+    assert status["state"] == "error"
+    assert "simulated reload failure" in (status["error"] or "")
+    assert status["loaded"] is False
+    assert status["live_instances"] == 0
+    assert native_live_instances() == 0
+    assert status["load_info"] is None
+    assert status["load_seconds"] is None
+    assert status["model_memory"] is None
+    assert status["loaded_at"] is None
+    assert status["threads"]["active"] is None
+    assert status["backends"]["active"] is None
+
+    monkeypatch.setattr(NativeEngine, "load", real_load)
+    loaded = _load(client)
+    _assert_loaded(loaded)
+    assert native_live_instances() == 1
+    _unload(client)
+    assert native_live_instances() == 0
+
+
+def test_unexpected_load_exception_never_sticks_in_loading(client, monkeypatch):
+    """An unexpected exception in the load path must fail cleanly, not stick."""
+    from backend.inference.manager import EngineManager, ENGINE
+
+    _unload(client)
+
+    def failing_config(self):
+        raise RuntimeError("simulated config failure")
+
+    monkeypatch.setattr(EngineManager, "_build_config", failing_config)
+    status = _load(client)
+    assert status["state"] == "error"
+    assert status["loading"] is False
+    assert status["loaded"] is False
+    assert "simulated config failure" in (status["error"] or "")
+    assert status["live_instances"] == 0
+    assert native_live_instances() == 0
+    assert status["load_info"] is None
+    assert status["model_memory"] is None
+
+    # The engine must not be wedged in "loading"; loading again succeeds.
+    monkeypatch.undo()
+    loaded = _load(client)
+    _assert_loaded(loaded)
+    assert ENGINE.status()["state"] == "loaded"
     _unload(client)
     assert native_live_instances() == 0
 

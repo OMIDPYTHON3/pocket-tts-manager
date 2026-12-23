@@ -135,25 +135,38 @@ class NativeEngine(TTSEngine):
                 ctypes.c_int(config.sentence_pause_ms),
                 ctypes.c_int(config.max_text_tokens),
             )
+            # Attach the handle immediately so any later failure (even a
+            # KeyboardInterrupt) can always release it through the cleanup below.
+            if handle:
+                self._handle = int(handle)
             elapsed = time.perf_counter() - start
             if not handle:
                 message = _decode(self._lib.ptt_last_error(), "Could not load the model")
                 raise InferenceError(message)
-            self._handle = int(handle)
-            self._config = config
-            rss_after = psutil.Process().memory_info().rss
-            log.info(
-                "Native model loaded in %.2fs (RSS +%.0f MB, threads=%d)",
-                elapsed,
-                (rss_after - rss_before) / 1e6,
-                config.threads,
-            )
-            return LoadResult(
-                load_seconds=round(elapsed, 3),
-                rss_before_bytes=rss_before,
-                rss_after_bytes=rss_after,
-                details=self.runtime_info(),
-            )
+            try:
+                self._config = config
+                rss_after = psutil.Process().memory_info().rss
+                log.info(
+                    "Native model loaded in %.2fs (RSS +%.0f MB, threads=%d)",
+                    elapsed,
+                    (rss_after - rss_before) / 1e6,
+                    config.threads,
+                )
+                return LoadResult(
+                    load_seconds=round(elapsed, 3),
+                    rss_before_bytes=rss_before,
+                    rss_after_bytes=rss_after,
+                    details=self.runtime_info(),
+                )
+            except BaseException:
+                # Never return/raise out of load() with a native instance still
+                # attached when the Python-side load did not complete.
+                leaked = self._handle
+                self._handle = None
+                self._config = None
+                if leaked:
+                    self._lib.ptt_destroy(ctypes.c_void_p(leaked))
+                raise
 
     def unload(self) -> None:
         with self._lock:

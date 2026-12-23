@@ -237,6 +237,18 @@ class EngineManager:
     # ------------------------------------------------------------------
     # Load / unload
     # ------------------------------------------------------------------
+    def _clear_load_metadata(self) -> None:
+        """Drop metrics that only describe a currently loaded engine.
+
+        Called on every unload / failed load so status(), model_memory and the
+        loaded_at/threads fields can never describe a model that is no longer
+        alive.
+        """
+        self._active_threads = None
+        self._loaded_at = None
+        self._load_info = None
+        self._rss_at_load = None
+
     def load(self) -> dict[str, Any]:
         with self._transition_lock:
             if self._state == "loaded" and self._engine is not None:
@@ -248,66 +260,93 @@ class EngineManager:
             try:
                 self._state = "loading"
                 self._error = None
+                self._backend_name = None
+                self._clear_load_metadata()
                 self._load_locked()
             finally:
                 self._generation_lock.release()
             return self.status()
 
     def _load_locked(self) -> None:
-        installed, missing = model_files_fast_check()
-        if not installed:
-            self._state = "error"
-            self._engine = None
-            self._error = (
-                "The model files are missing or incomplete. Install the model from the Model Manager."
-            )
-            log.warning("Model load refused; missing files: %s", missing)
-            return
+        engine: TTSEngine | None = None
         try:
-            engine = self._new_engine()
-        except Exception as exc:
-            self._state = "error"
-            self._error = str(exc)
-            log.error("Backend selection failed: %s", exc)
-            return
-        config = self._build_config()
-        self._configured_threads = config.threads
-        rss_before = psutil.Process().memory_info().rss
-        self._rss_at_load = rss_before
-        try:
-            result = engine.load(config)
-        except Exception as exc:
-            self._state = "error"
-            self._engine = None
-            self._error = str(exc) or "Could not load the model"
-            self._backend_name = None
-            # Release any partially-initialized native instance the failed load
-            # may have created, so a failed load can never accumulate a live
-            # model instance that the next load/reload would stack on top of.
+            installed, missing = model_files_fast_check()
+            if not installed:
+                self._state = "error"
+                self._engine = None
+                self._backend_name = None
+                self._error = (
+                    "The model files are missing or incomplete. Install the model from the Model Manager."
+                )
+                self._clear_load_metadata()
+                log.warning("Model load refused; missing files: %s", missing)
+                return
             try:
-                engine.unload()
-            except Exception as unload_exc:  # pragma: no cover
-                log.warning("Error while cleaning up a failed load: %s", unload_exc)
-            log.error("Model load failed: %s", exc)
-            return
-        self._engine = engine
-        self._active_threads = config.threads
-        self._loaded_at = _iso_now()
-        self._rss_after_unload = None
-        self._load_info = {
-            "load_seconds": result.load_seconds,
-            "rss_before_bytes": result.rss_before_bytes,
-            "rss_after_bytes": result.rss_after_bytes,
-            "rss_delta_bytes": max(0, result.rss_after_bytes - result.rss_before_bytes),
-            "details": result.details,
-            "threads": config.threads,
-            "temperature": config.temperature,
-            "lsd_steps": config.lsd_steps,
-            "sentence_pause_ms": config.sentence_pause_ms,
-            "max_text_tokens": config.max_text_tokens,
-        }
-        self._state = "loaded"
-        log.info("Model loaded with backend=%s threads=%s", self._backend_name, config.threads)
+                engine = self._new_engine()
+            except Exception as exc:
+                self._state = "error"
+                self._engine = None
+                self._backend_name = None
+                self._error = str(exc) or "No compatible inference backend is available"
+                self._clear_load_metadata()
+                log.error("Backend selection failed: %s", exc)
+                return
+            config = self._build_config()
+            self._configured_threads = config.threads
+            rss_before = psutil.Process().memory_info().rss
+            self._rss_at_load = rss_before
+            try:
+                result = engine.load(config)
+            except Exception as exc:
+                self._state = "error"
+                self._engine = None
+                self._error = str(exc) or "Could not load the model"
+                self._backend_name = None
+                self._clear_load_metadata()
+                # Release any partially-initialized native instance the failed
+                # load may have created, so a failed load can never accumulate
+                # a live model instance that the next load/reload would stack
+                # on top of.
+                try:
+                    engine.unload()
+                except Exception as unload_exc:  # pragma: no cover
+                    log.warning("Error while cleaning up a failed load: %s", unload_exc)
+                log.error("Model load failed: %s", exc)
+                return
+            self._engine = engine
+            self._active_threads = config.threads
+            self._loaded_at = _iso_now()
+            self._rss_after_unload = None
+            self._load_info = {
+                "load_seconds": result.load_seconds,
+                "rss_before_bytes": result.rss_before_bytes,
+                "rss_after_bytes": result.rss_after_bytes,
+                "rss_delta_bytes": max(0, result.rss_after_bytes - result.rss_before_bytes),
+                "details": result.details,
+                "threads": config.threads,
+                "temperature": config.temperature,
+                "lsd_steps": config.lsd_steps,
+                "sentence_pause_ms": config.sentence_pause_ms,
+                "max_text_tokens": config.max_text_tokens,
+            }
+            self._state = "loaded"
+            log.info("Model loaded with backend=%s threads=%s", self._backend_name, config.threads)
+        except BaseException as exc:
+            # An unexpected failure (e.g. settings/config building) must never
+            # leave the manager stuck in "loading" with a half-created engine.
+            self._state = "error"
+            self._engine = None
+            self._backend_name = None
+            self._error = str(exc) or "Could not load the model"
+            self._clear_load_metadata()
+            if engine is not None:
+                try:
+                    engine.unload()
+                except Exception as unload_exc:  # pragma: no cover
+                    log.warning("Error while cleaning up a failed load: %s", unload_exc)
+            log.exception("Unexpected model load failure: %s", exc)
+            if not isinstance(exc, Exception):
+                raise
 
     def unload(self) -> dict[str, Any]:
         with self._transition_lock:
@@ -315,7 +354,8 @@ class EngineManager:
                 raise EngineBusyError("The model is still loading")
             if self._engine is None:
                 self._state = "unloaded" if self._state != "error" else self._state
-                self._active_threads = None
+                self._backend_name = None
+                self._clear_load_metadata()
                 return self.status()
             if not self._generation_lock.acquire(blocking=False):
                 raise EngineBusyError("Cannot unload the model while a generation is running")
@@ -327,8 +367,8 @@ class EngineManager:
                     engine.unload()
                 except Exception as exc:  # pragma: no cover
                     log.warning("Error while unloading engine: %s", exc)
-                self._active_threads = None
-                self._loaded_at = None
+                self._clear_load_metadata()
+                self._backend_name = None
                 self._state = "unloaded"
                 self._error = None
                 self._rss_after_unload = psutil.Process().memory_info().rss
@@ -354,8 +394,8 @@ class EngineManager:
                     except Exception as exc:  # pragma: no cover
                         log.warning("Error while unloading engine: %s", exc)
                     self._rss_after_unload = psutil.Process().memory_info().rss
-                self._active_threads = None
-                self._loaded_at = None
+                self._clear_load_metadata()
+                self._backend_name = None
                 self._state = "loading"
                 self._error = None
                 self._load_locked()

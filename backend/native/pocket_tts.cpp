@@ -2777,6 +2777,12 @@ struct ptt_stream_ctx {
     bool aborted = false;
     std::string error;
     sonicStream fx = nullptr;
+
+    ~ptt_stream_ctx() {
+        for (auto& item : chunks) free(item.first);
+        chunks.clear();
+        if (fx) sonicDestroyStream(fx);
+    }
 };
 
 // Push a processed chunk to the consumer queue. Called from the worker thread.
@@ -2798,7 +2804,11 @@ void* ptt_stream_start_ex(void* handle, const char* text, const char* voice,
                           float speed, float pitch) {
     if (!handle || !text || !voice) return nullptr;
     auto* tts = static_cast<pocket_tts::PocketTTS*>(handle);
-    auto* ctx = new ptt_stream_ctx();
+    // Own the context while setting up so an exception (e.g. std::thread
+    // construction failure) destroys the sonic stream and context instead of
+    // leaking them.
+    auto owner = std::unique_ptr<ptt_stream_ctx>(new ptt_stream_ctx());
+    auto* ctx = owner.get();
 
     const bool use_fx = (std::fabs(speed - 1.0f) > 1e-4f) || (std::fabs(pitch - 1.0f) > 1e-4f);
     if (use_fx) {
@@ -2857,6 +2867,8 @@ void* ptt_stream_start_ex(void* handle, const char* text, const char* voice,
         ctx->cv.notify_one();
     });
 
+    // The thread now owns the context until ptt_stream_end() joins and deletes it.
+    owner.release();
     return ctx;
 }
 
@@ -2911,9 +2923,7 @@ void ptt_stream_end(void* stream_ctx) {
     auto* ctx = static_cast<ptt_stream_ctx*>(stream_ctx);
     ptt_stream_cancel(ctx);
     if (ctx->thread.joinable()) ctx->thread.join();
-    for (auto& item : ctx->chunks) free(item.first);
-    ctx->chunks.clear();
-    if (ctx->fx) sonicDestroyStream(ctx->fx);
+    // ~ptt_stream_ctx() frees any remaining chunks and destroys the sonic stream.
     delete ctx;
 }
 
