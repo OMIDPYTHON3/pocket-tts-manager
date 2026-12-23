@@ -1,23 +1,68 @@
 # Pocket TTS Manager
 
-A privacy-friendly, fully offline Text-to-Speech studio built around the **Pocket TTS English FP32** ONNX model. It combines a native C++ inference runtime (PocketTTS.cpp + ONNX Runtime) with a Python service layer and a planned mobile-first React interface for voice cloning, incremental WebSocket streaming and real-time playback.
+A privacy-friendly, fully offline Text-to-Speech studio built around the **Pocket TTS English FP32** ONNX model. It combines a native C++ inference runtime (PocketTTS.cpp + ONNX Runtime) with a FastAPI service layer and a React + TypeScript web UI for voice cloning, incremental WebSocket streaming and real-time playback.
 
 Everything runs on your own machine: no cloud TTS, no API keys, no telemetry. Only the one-time model download requires network access.
 
-> **Project status (early build):** the core Python backend (settings, paths, platform detection, model manager, voice library, audio pipeline, history, system monitor, generation orchestration), the patched native C++ engine and the model install script are implemented. The FastAPI route layer, React frontend and `setup.sh` / `start.sh` scripts are still under active development and are not yet included in this repository snapshot. See [Roadmap](#roadmap).
+> **Status:** backend, native engine, FastAPI routes, React frontend, tests and the single-command launcher are implemented. `python web.py` starts the whole app.
 
 ---
 
-## Key features (design)
+## Quick start
+
+```bash
+# from the project root, after the first-time setup below:
+.venv/bin/python web.py          # or simply: python web.py
+```
+
+then open **http://127.0.0.1:8000** (interactive API docs at `/docs`).
+
+If `frontend/dist` has not been built yet, the API still starts and serves a
+helpful "Frontend build not found" page (plus `/docs`); build once with:
+
+```bash
+cd frontend
+npm install
+npm run build
+```
+
+`web.py` auto-loads the model on startup when `auto_load_model_on_start` is
+enabled (Settings → Application behaviour) or `POCKETTTS_AUTO_LOAD=1` is set.
+Set `POCKETTTS_AUTO_LOAD=0` (or disable the setting) to leave the model unloaded
+until you ask for it in the Model Manager.
+
+### CLI / environment options
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `--host` / `POCKETTTS_HOST` | `127.0.0.1` | Bind address (`0.0.0.0` to expose on the network) |
+| `--port`, `-p` / `POCKETTTS_PORT` or `PORT` | `8000` | Listening port |
+| `--log-level` / `POCKETTTS_LOG_LEVEL` | `info` | Uvicorn log level |
+| `POCKETTTS_AUTO_LOAD` | `1` | `0` disables automatic model loading at startup |
+| `POCKETTTS_NO_REEXEC` | — | Set to `1` to stop `web.py` re-executing itself under `.venv/bin/python` |
+| `POCKETTTS_NATIVE_LIB` | default | Override the native `libpockettts.so` location |
+
+Run the automated test suite (uses the real engine; it backs up and restores
+your `config/`, `voices/`, `history/` and `outputs/` folders):
+
+```bash
+.venv/bin/python -m pytest tests -v
+```
+
+---
+
+## Key features
 
 - **Voice library** – upload WAV / MP3 / M4A / FLAC recordings (0.5–30 s), automatically converted to 24 kHz mono 16-bit reference WAVs while the original upload is preserved untouched. Rename, preview, select, export/import profiles.
-- **TTS Studio** – text editor, voice + mode selection, live progress, waveform player with seek, playback speed and volume, download and history.
+- **TTS Studio** – text composer, voice + mode selection, live progress, waveform player with seek, playback speed and volume, download and history.
 - **Three generation modes** – `stream` (true incremental inference + simultaneous browser playback), `auto_play` (generate complete file, then play), `generate_only` (save only).
-- **Real streaming** – the native engine generates PCM chunks as ONNX inference advances (first chunk after ~1 latent frame); it does not slice an already-finished WAV.
+- **Real streaming** – the native engine generates PCM chunks as ONNX inference advances (first chunk after ~one latent frame, 80 ms at 24 kHz); it does not slice an already-finished WAV.
 - **Audio controls** – speed & pitch (post-processed with Sonic), temperature, LSD steps, sentence pause, max tokens per segment (native parameters), output sample rate / format / channels / quality (FFmpeg post-processing).
-- **Model manager** – resumable download with progress, SHA-256 + ZIP CRC verification, safe extraction, load/unload, file-level verification.
-- **Performance page** – thread control, real CPU/RAM/process RSS measurements, TTFA, real-time factor, stored benchmark comparisons, thermal readings when the OS exposes them.
-- **Cross-platform** – target platforms are Linux x86_64, Linux ARM64 and Windows x86_64; macOS arm64 is used for development.
+- **Model manager** – resumable download with progress, SHA-256 + ZIP CRC verification, safe extraction, load/unload/reload, file-level verification.
+- **Performance page** – thread control with engine reload, real CPU/RAM/process RSS measurements, TTFA, real-time factor, stored benchmark comparisons, thermal readings when the OS exposes them.
+- **History** – persistent generation records with filtered/paginated list, waveform peaks, audio streaming with HTTP Range, stats and pruning.
+- **Settings** – every control records whether it is a native engine parameter, a post-processing step or player-side behaviour, so the UI is honest about what each setting changes.
+- **Cross-platform** – Linux x86_64, Linux ARM64 and Windows x86_64; macOS arm64 is used for development.
 
 ## Requirements
 
@@ -143,12 +188,29 @@ Other options:
 
 ### 6. Run
 
-> The FastAPI application entry point and startup scripts are not part of this snapshot yet. Once added, the server will listen on `http://127.0.0.1:8765` by default (set `POCKETTTS_HOST` / `POCKETTTS_PORT` to override), and usage will be:
+```bash
+.venv/bin/python scripts/download_model.py --verify   # optional: confirm the installed model
+.venv/bin/python web.py                                # or: python web.py
+```
+
+`web.py` serves the FastAPI backend, the offline `/docs` Swagger UI and the
+production React app on **http://127.0.0.1:8000**. It re-execs itself under
+`.venv/bin/python` automatically when the venv exists. See the
+[Quick start](#quick-start) for CLI options, the automatic model load behaviour
+and the one-time frontend build.
+
+### Frontend build (one time)
 
 ```bash
-./scripts/start.sh        # Linux
-scripts\start.ps1         # Windows
+python3 -m venv .venv   # only if you have not created it yet
+cd frontend
+npm install
+npm run build           # produces frontend/dist; served by web.py
+cd ..
 ```
+
+The built bundle is cached locally and is served offline; nothing is fetched
+from a CDN at runtime (Swagger UI assets are bundled too).
 
 ### Manual inference smoke test (current snapshot)
 
@@ -198,6 +260,7 @@ If you prefer to download manually, place the ZIP at `models/.downloads/PocketTT
 
 ```text
 pocket-tts-manager/
+├── web.py                        # Single-command launcher: FastAPI + React + offline /docs
 ├── backend/
 │   ├── core/
 │   │   ├── constants.py        # Model hashes/sizes, limits, defaults, enums
@@ -214,29 +277,43 @@ pocket-tts-manager/
 │   │   ├── voices.py           # Voice profiles, conversion, import/export
 │   │   ├── history.py          # Persistent generation history
 │   │   ├── system.py           # CPU/RAM/thermal/disk monitor + benchmark store
-│   │   └── tts.py              # Generation orchestration (REST + benchmark)
-│   ├── native/
-│   │   ├── pocket_tts.cpp      # Vendored PocketTTS.cpp runtime + C API + Sonic FX
-│   │   ├── CMakeLists.txt
-│   │   └── third_party/        # sentencepiece, sonic, dr_libs
-│   └── app/native_lib/         # Built native library output (git-ignored)
+│   │   └── tts.py              # Generation orchestration (REST + WebSocket + benchmark)
+│   ├── app/
+│   │   ├── main.py             # FastAPI app, lifespan, /docs, static/SPA serving
+│   │   ├── routes/             # settings, engine, model, system, voices, history, tts
+│   │   ├── static/swagger-ui/  # Bundled Swagger UI (offline /docs assets)
+│   │   └── native_lib/         # Built native library output (git-ignored)
+│   └── native/
+│       ├── pocket_tts.cpp      # Vendored PocketTTS.cpp runtime + C API + Sonic FX
+│       ├── CMakeLists.txt
+│       └── third_party/        # sentencepiece, sonic, dr_libs
+├── frontend/
+│   ├── src/                    # React + TypeScript + Vite + Tailwind + shadcn/ui
+│   │   ├── pages/              # Dashboard, Studio, Voices, History, Model, Performance, Settings
+│   │   ├── components/         # UI kit, waveform, audio player, stream player, layout
+│   │   ├── context/            # App state, toasts
+│   │   ├── lib/                # API client, PCM stream player, formatting, utils
+│   │   └── hooks/
+│   └── dist/                   # Production build (git-ignored; built locally)
+├── tests/                      # pytest suite: API + real-engine TTS/WebSocket tests
 ├── scripts/
 │   └── download_model.py       # Resumable, verified model installer
 ├── requirements-core.txt
 ├── requirements-inference.txt
 ├── requirements.txt
-└── docs/                       # Model/voice/third-party attribution (being populated)
+└── docs/                       # Model/voice/third-party attribution
 ```
 
-Runtime data folders are created automatically inside the project directory: `models/`, `voices/`, `outputs/`, `history/`, `logs/`, `config/`.
+Runtime data folders are created automatically inside the project directory: `models/`, `voices/`, `outputs/`, `history/`, `logs/`, `config/`. They are git-ignored.
 
 ## How it works
 
 1. **Inference** – `libpockettts.so` wraps PocketTTS.cpp, which loads the five ONNX graphs into ONNX Runtime CPU sessions. A generation lease allows only one active generation at a time.
-2. **True incremental streaming** – `ptt_stream_start_ex` launches a C++ worker that runs the autoregressive Flow-LM and Mimi decoder and queues PCM chunks as they are produced (the first chunk is a single latent frame, 80 ms at 24 kHz; later chunks contain several frames). Python reads each chunk as soon as it is ready and forwards it over a WebSocket.
+2. **True incremental streaming** – `ptt_stream_start_ex` launches a C++ worker that runs the autoregressive Flow-LM and Mimi decoder and queues PCM chunks as they are produced (the first chunk is a single latent frame, 80 ms at 24 kHz; later chunks contain several frames). Python reads each chunk as soon as it is ready and forwards it over a WebSocket; the browser decodes the raw float32 PCM with Web Audio and plays it as it arrives.
 3. **Voice conditioning** – each profile's reference WAV has a unique filename, so the engine's embedding and KV snapshot caches (`.cache/<id>.emb` / `.kv`) never collide between voices.
 4. **Post-processing** – speech speed and pitch are applied with the Sonic library inside the native stream. For saved files FFmpeg (or libsndfile for native WAV) handles resampling, channels, format and quality. Streaming always delivers 24 kHz mono PCM.
-5. **Settings** – every control records whether it is a native engine parameter or a post-processing step, so the UI can be honest about what each setting changes.
+5. **API layer** – FastAPI exposes REST routes for settings, voices, history, model and engine management plus a WebSocket endpoint (`/api/tts/stream`) with a documented `start → chunk(s) + PCM → complete` protocol. `web.py` serves the API, offline `/docs` and the React SPA from one origin on port 8000.
+6. **Settings** – every control records whether it is a native engine parameter, a post-processing step or player-side behaviour, and native parameters are pushed to a loaded engine immediately, so the UI is honest about what each setting changes.
 
 ## Troubleshooting
 
@@ -250,15 +327,16 @@ Runtime data folders are created automatically inside the project directory: `mo
 
 ## Roadmap
 
-- [ ] FastAPI REST + WebSocket API and application entry point
-- [ ] React + TypeScript + Vite + Tailwind frontend (8 pages, mobile-first dark UI)
+- [x] FastAPI REST + WebSocket API and single-command application entry point (`python web.py`)
+- [x] React + TypeScript + Vite + Tailwind frontend (8 pages, dark desktop-first UI)
+- [x] Python ONNX Runtime backend (fallback for platforms without the native build)
+- [x] Automated test suite (API + real-engine TTS/WebSocket, `tests/`)
 - [ ] Cross-platform `setup.sh` / `start.sh` / `stop.sh` / `status.sh` and PowerShell equivalents
-- [ ] Python ONNX Runtime backend (fallback for platforms without the native build)
-- [ ] Automated test suite and end-to-end verification report
+- [ ] Packaging (PyInstaller) and a first-run installer that downloads the model + builds the frontend
 
 ## Technology
 
-FastAPI · Uvicorn · Pydantic · ONNX Runtime · NumPy · SoundFile · FFmpeg · C++17 / CMake · (React, TypeScript, Vite, Tailwind CSS, shadcn/ui, Lucide — frontend in progress)
+FastAPI · Uvicorn · Pydantic · ONNX Runtime · NumPy · SoundFile · FFmpeg · C++17 / CMake · React · TypeScript · Vite · Tailwind CSS · shadcn/ui · Lucide
 
 ## Licenses and attribution
 

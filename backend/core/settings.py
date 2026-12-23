@@ -250,7 +250,7 @@ PARAMETER_INFO: dict[str, dict[str, Any]] = {
         "step": 20,
         "unit": "ms",
         "default": 300,
-        "support": "native",
+        "support": "player",
         "description": (
             "Audio the browser buffers before it starts playing in Real-Time Streaming mode. "
             "Higher values reduce underruns on slow devices at the cost of a longer wait before "

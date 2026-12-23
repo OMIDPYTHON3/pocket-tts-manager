@@ -206,7 +206,9 @@ class VoiceService:
             if selected is not None:
                 SETTINGS.set_selected_voice(None)
             return None
-        preferred = BUNDLED_VOICE_ID if BUNDLED_VOICE_ID in ids else voices[0]["id"]
+        preferred = next((v["id"] for v in voices if v.get("bundled")), voices[0]["id"])
+        if BUNDLED_VOICE_ID in ids:
+            preferred = BUNDLED_VOICE_ID
         SETTINGS.set_selected_voice(preferred)
         return preferred
 
@@ -335,9 +337,10 @@ class VoiceService:
         source = MODEL_DIR / "voices" / f"{BUNDLED_VOICE_ID}.wav"
         if not source.is_file():
             return
-        target_dir = VOICES_DIR / BUNDLED_VOICE_ID
         with self._lock:
-            if (target_dir / "meta.json").is_file():
+            # Profiles are created with generated ids (v_...), so check the
+            # bundled flag rather than a fixed directory name.
+            if any(voice.get("bundled") for voice in self.list_voices()):
                 return
             try:
                 VOICES_TMP_DIR.mkdir(parents=True, exist_ok=True)
@@ -375,6 +378,9 @@ class VoiceService:
     def delete(self, voice_id: str) -> None:
         with self._lock:
             directory = self._dir(voice_id)
+            meta = self._read_meta(directory) or {}
+            if meta.get("bundled"):
+                raise VoiceError("The bundled voice profile cannot be deleted.")
             shutil.rmtree(directory)
             self._remove_caches(voice_id)
             log.info("Voice profile %s deleted", voice_id)
